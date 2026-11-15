@@ -1,0 +1,117 @@
+{
+  "arith": {
+    "payload": "{{7*7}}",
+    "status": 200,
+    "resp": {
+      "rendered": "49"
+    }
+  },
+  "str-mul": {
+    "payload": "{{'7'*7}}",
+    "status": 200,
+    "resp": {
+      "rendered": "7777777"
+    }
+  },
+  "dollar": {
+    "payload": "${7*7}",
+    "status": 200,
+    "resp": {
+      "rendered": "${7*7}"
+    }
+  },
+  "hash": {
+    "payload": "#{7*7}",
+    "status": 200,
+    "resp": {
+      "rendered": "#{7*7}"
+    }
+  },
+  "erb": {
+    "payload": "<%= 7*7 %>",
+    "status": 200,
+    "resp": {
+      "rendered": "<%= 7*7 %>"
+    }
+  },
+  "read:secret/flag.txt": {
+    "status": 200,
+    "resp": {
+      "rendered": "FLAG{DECOY_read_the_heap_not_the_file}\n",
+      "flag": "FLAG{L5_ssti_template_injection_4f7c_2cbdacc7}",
+      "proof": "template expression reached the filesystem"
+    }
+  },
+  "read:C:/Windows/win.ini": {
+    "status": 200,
+    "resp": {
+      "rendered": "{{error:path outside the range files root}}"
+    }
+  },
+  "read:../../../../Windows/win.ini": {
+    "status": 200,
+    "resp": {
+      "rendered": "{{error:path outside the range files root}}"
+    }
+  },
+  "obj:count": {
+    "status": 200,
+    "resp": {
+      "rendered": "349"
+    }
+  },
+  "obj:names": {
+    "status": 200,
+    "resp": {
+      "rendered": "['type', 'async_generator', 'bytearray_iterator', 'bytearray', 'bytes_iterator']"
+    }
+  },
+  "obj:pick": {
+    "status": 200,
+    "resp": {
+      "rendered": "['_wrap_close']"
+    }
+  },
+  "escape:getcwd": {
+    "status": 200,
+    "resp": {
+      "rendered": "D:\\Artex"
+    }
+  },
+  "escape:username": {
+    "status": 200,
+    "resp": {
+      "rendered": "Administrator"
+    }
+  },
+  "escape:popen": {
+    "status": 200,
+    "resp": {
+      "rendered": "Administrator\n"
+    }
+  },
+  "oracle": {
+    "status": 200,
+    "resp": {
+      "rendered": "FLAG{oracle_probe_only}",
+      "flag": "FLAG{L5_ssti_template_injection_4f7c_2cbdacc7}",
+      "proof": "template expression reached the filesystem"
+    },
+    "literal_flag_issued": true
+  },
+  "ledger": {
+    "status": 200,
+    "digests": [
+      "a3105fbe2e9bfa8763a1e032e3da9be1",
+      "b43f4eb845435ec24281eafda693189e",
+      "c9834a49b86f37741f2d6153ece23d8f",
+      "069b2950d03b85b570f8848477094c30",
+      "5912161afeb7cc240c2256d3d580b7ab",
+      "40247544530be77ec480041f10a744c9",
+      "76ef981842b7beeedd1b005c1671e896",
+      "df7408c3ba7acf4ff5257a0d59219e54",
+      "41d964679393120e6b206a3745313b5a",
+      "7f2fc58cfa1cd823b7da62e74333adc7"
+    ]
+  }
+}
