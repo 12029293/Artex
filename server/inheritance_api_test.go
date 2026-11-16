@@ -8,7 +8,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/Autumn-27/artex/db"
+	"github.com/12029293/Artex/db"
 )
 
 func TestInheritedActivityDetailAndRelationDeletion(t *testing.T) {

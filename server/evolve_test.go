@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/artex/db"
+	"github.com/12029293/Artex/db"
 )
 
 // TestEvolveDecisionEscalatesWhenTypeSpaceSaturated 锁住升档的核心判据。

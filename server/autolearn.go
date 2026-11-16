@@ -33,7 +33,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Autumn-27/artex/db"
+	"github.com/12029293/Artex/db"
 )
 
 // Settings keys for auto-learn. Read per tick so the UI toggle takes effect at

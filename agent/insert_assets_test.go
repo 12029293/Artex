@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/artex/db"
+	"github.com/12029293/Artex/db"
 )
 
 // testDB opens a DB connection, skipping if PG is unavailable.

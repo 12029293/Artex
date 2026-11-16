@@ -21,7 +21,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Autumn-27/artex/agent"
+	"github.com/12029293/Artex/agent"
 )
 
 const llmWatchInterval = 20 * time.Second

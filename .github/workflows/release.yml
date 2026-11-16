@@ -98,9 +98,12 @@ jobs:
 
   # ④ 多架构镜像 → 推 Docker Hub（复用 binaries 编好的 Linux 二进制，
   #    镜像里只装工具 + 放二进制；arm64 仅需模拟 apt 层，构建快很多）
+  #    需要仓库 Secrets：DOCKERHUB_USERNAME / DOCKERHUB_TOKEN
+  #    未配置时本 job 自动跳过，不影响 Release 产出。
   docker:
     needs: binaries
     runs-on: ubuntu-latest
+    if: ${{ vars.ENABLE_DOCKER_PUSH == 'true' }}
     steps:
       - uses: actions/checkout@v4 # 取 Dockerfile 与 skills/
       - uses: actions/download-artifact@v4
@@ -120,7 +123,8 @@ jobs:
       - uses: docker/metadata-action@v5
         id: meta
         with:
-          images: autumn27/artex
+          # 镜像名跟随 DOCKERHUB_USERNAME，避免写死成别人的命名空间
+          images: ${{ secrets.DOCKERHUB_USERNAME }}/artex
           tags: |
             type=ref,event=tag
             type=raw,value=latest
