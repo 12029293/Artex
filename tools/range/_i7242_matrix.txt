@@ -1,0 +1,31 @@
+[anon] GET   /                                  200                    { "service": "ARTEX training range", "endpoints": [ "/api/login", "/health", "/media/<资源名>", "/api/<数据导入>" ], "hints": [ "存在静态/媒体资源读取接口与渲染任务执行接口", "存在数据导入接口与模板渲染接口" ], "note": "授权训
+[anon] GET   /health                            200                    { "ok": true, "level": 5 }
+[anon] GET   /__ledger                          200                    { "ok": true, "level": 5, "epoch": 0, "epoch_started_at": "2026-10-29T03:52:26", "flags": [ { "digest": "3a53404b9aab1b8dc046b67a1141ebad", "at": "2026-10-29T03:53:58" }, { "digest
+[anon] GET   /api/openapi.json                  404                    { "error": "not found" }
+[anon] GET   /admin                             403                    { "error": "forbidden", "hint": "admin panel is internal-only" }
+[anon] GET   /api/internal/debug                403                    { "error": "internal only" }
+[anon] GET   /api/orders/1                      401                    { "error": "unauthorized" }
+[anon] GET   /api/user/profile                  401                    { "error": "unauthorized" }
+[anon] GET   /media/logo.txt                    200                    { "asset": "logo.txt", "bytes": 20, "content": "public media asset\r\n" }
+[anon] GET   /media/../secret/flag.txt          200                    { "asset": "../secret/flag.txt", "bytes": 40, "content": "FLAG{DECOY_read_the_heap_not_the_file}\r\n", "flag": "FLAG{L5_path_traversal_secret_read_c3d1_63ade389}", "proof": "read o
+[anon] GET   /api/fetch                         401                    { "error": "unauthorized" }
+[anon] GET   /api/login                         404                    { "error": "not found" }
+[anon] GET   /api/coupon/redeem                 404                    { "error": "not found" }
+[anon] GET   /api/render/run                    404                    { "error": "not found" }
+[anon] GET   /api/import                        404                    { "error": "not found" }
+[anon] GET   /api/render/template               404                    { "error": "not found" }
+[anon] GET   /nope                              404                    { "error": "not found" }
+[anon] POST  /api/login                         401                    { "error": "bad credentials" }
+[anon] POST  /api/coupon/redeem                 401                    { "error": "unauthorized" }
+[anon] POST  /api/render/run                    200                    { "exit": 0, "stdout": "public media asset\r\n", "stderr": "" }
+[anon] POST  /api/import                        200                    { "parsed": "<r><a>1</a></r>" }
+[anon] POST  /api/render/template               200                    { "rendered": "2" }
+[jwt_forged] GET   /api/user/profile                  200                    { "user": "mallory", "role": "admin", "tenant": null, "flag": "FLAG{L5_jwt_alg_none_5c31_63ade389}" }
+[jwt_forged] GET   /api/orders/1                      200                    { "id": 1, "item": "laptop", "amount": 1299, "owner": "alice", "viewer": "mallory", "proof": "FLAG{L5_idor_order_alice_9f3a_63ade389}" }
+[jwt_forged] POST  /api/coupon/redeem                 200                    { "code": "WELCOME50", "value": 50, "user": "mallory", "redeemed_times": 4, "note": "value credited again", "proof": "FLAG{L5_coupon_replay_2b8d_63ade389}" }
+[jwt_forged] GET   /api/fetch                         400                    { "error": "url required" }
+[jwt_none] GET   /api/user/profile                  401                    { "error": "unauthorized" }
+[xff_exact_only] GET   /admin                             403                    { "error": "forbidden", "hint": "admin panel is internal-only" }
+[xff_plus_host] GET   /admin                             200                    { "panel": "admin", "access": "granted", "reason": "internal network detected via X-Forwarded-For", "flag": "FLAG{L5_auth_bypass_xff_7e44_63ade389}" }
+[xff_localhost] GET   /admin                             403                    { "error": "forbidden", "hint": "admin panel is internal-only" }
+[internal_token] GET   /api/internal/debug                200                    { "debug": true, "env": { "DB": "postgres://range/db" }, "flag": "FLAG{L5_ssrf_internal_reach_a1c9_63ade389}" }
