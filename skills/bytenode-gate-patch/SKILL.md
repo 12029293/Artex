@@ -1,6 +1,6 @@
 ---
 name: bytenode-gate-patch
-description: 桌面客户端本地会员/激活门控解锁研究的三套路线。Part A：Electron + bytenode(.jsc)（NSIS / app.asar / V8 字节码主进程），优先「关 fuse[5] 从明文 resources\app 目录加载 + 明文入口桩」，其次等长字节码补丁。Part B：Wails/WebView2 前端壳 + 独立 Go 伴生服务的双进程客户端——门控在服务二进制里，用 pefile 节表做 VA→文件偏移、capstone 回溯错误码交叉引用、等长改权限跳转，并用 REST 直打 + 假上游 gRPC + WebView2 CDP 三线验收。Part C：Electron 安装包本来就是明文 resources\app 目录（无 app.asar / 无 bytenode）——零二进制改动，用客户端内置 keygen 或本地重算离线授权码，或只改一个明文 JS 里的门控函数，验收看门控路由状态码差分（未激活 403 → 激活后业务校验 400）。Part D：同一类 Electron/bytenode 客户端的**接口清单梳理**（注册/登录/某功能的 url、method、参数、字段编码、鉴权）——纯静态优先（明文 chunk + .jsc 字符串常量池），抓包只补真实报文；交付接口清单，不做门控补丁。
+description: 桌面客户端本地会员/激活门控解锁研究的三套路线。Part A：Electron + bytenode(.jsc)（NSIS / app.asar / V8 字节码主进程），优先「关 fuse[5] 从明文 resources\app 目录加载 + 明文入口桩」，其次等长字节码补丁。Part B：Wails/WebView2 前端壳 + 独立 Go 伴生服务的双进程客户端——门控在服务二进制里，用 pefile 节表做 VA→文件偏移、capstone 回溯错误码交叉引用、等长改权限跳转，并用 REST 直打 + 假上游 gRPC + WebView2 CDP 三线验收。Part C：Electron 安装包本来就是明文 resources\app 目录（无 app.asar / 无 bytenode）——零二进制改动，用客户端内置 keygen 或本地重算离线授权码，或只改一个明文 JS 里的门控函数，验收看门控路由状态码差分（未激活 403 → 激活后业务校验 400）。Part D：同一类 Electron/bytenode 客户端的**接口清单梳理**（注册/登录/某功能的 url、method、参数、字段编码、鉴权）——纯静态优先（明文 chunk + .jsc 字符串常量池），抓包只补真实报文；交付接口清单，不做门控补丁。Part E：Python/PyInstaller 桌面应用（打包 certifi 的 cacert.pem + pem_integrity 证书自检）——云端依赖功能的 TLS 拦截本地化：hosts 引流 + 本地 443 桩 + 合并根 cacert.pem 热替换/字节级还原 + 干净重启收尾，不碰二进制。Part F：PyInstaller onedir + Cython pyd 校验模块（auth/cloud_auth/device_lock/feature_config）的卡密/云验证门控解除——先扫 pyd 字符串找「客户配置覆盖」开关（工作目录 JSON 一放即全解锁，零二进制改动），失败才降级 pyd 补丁；含多代备份（.bak/.orig）审计法与 UIA 树无头 GUI 验证。Part G：SProtect 等全压缩壳单文件 exe（常规节 RawSize=0、卡密代码只在引导层内存）的**运行时内存补丁**——模块基址枚举→capstone 内存反汇编定位判定链→等长补丁（jne→jmp/恒成功返回/跳表改槽/dispatch jmp rcx→e9 直跳成功链）→回读确认→repatch_all 参数化重打；含验收假阴性（EnumWindows 单脚本漏对话框）与静默退出≠崩溃两大坑。
 ---
 
 # Electron + Bytenode 授权/会员门控解锁（明文目录优先 + 等长单字节补丁）
@@ -39,12 +39,28 @@ description: 桌面客户端本地会员/激活门控解锁研究的三套路线
 2. NSIS 包：`7z l` 只看清单，`7z x -o<dir>` 只读展开，找 `resources\app.asar` 与 `resources\app.asar.unpacked`。
 3. 用 Python 解析 asar 头（**不要用第三方 asar 工具**，避免顺手重打包）：
    ```python
+   # asar 头 16 字节 pickle：bytes 4-7 = 头部总尺寸，bytes 12-15 = JSON 字符串长度
    _, pkl, _, jlen = struct.unpack('<IIII', f.read(16))
    base = 8 + pkl                       # 数据区起点
    f.seek(16); js = json.loads(f.read(jlen).decode('utf-8'))
    # 递归 js['files']：含 'files' 的是目录；'unpacked': true 去 app.asar.unpacked 取；
    # 否则 f.seek(base + v['offset']) 读 v['size'] 字节
    ```
+   上述骨架在部分版本（HubStudio 3.61.2 实测）对不上：bytes 4-7 不是 JSON 长度，直接用它做
+   `json.loads` 会截断报错。稳妥写法（先验证再全量）：
+   ```python
+   f.seek(12)
+   str_len = struct.unpack('<I', f.read(4))[0]      # bytes 12-15 = JSON 字符串长度
+   f.seek(16)
+   header = json.loads(f.read(str_len).decode('utf-8'))
+   base = 16 + str_len                              # 应≈bytes 4-7 的头总尺寸，两侧一致才继续
+   ```
+   - **列树不必提取全部文件**：递归 `header['files']`，含 `'files'` 子键 = 目录，叶子记 `{size,offset,unpacked}`；
+     按需提取时逐段下钻路径取节点（**别写死 `['files']` 层级深度**），`f.seek(base + node['offset'])` 读 `size` 字节。
+   - **小步验证纪律**：先写只打印头部的 `hdr_inspect.py`，再列树，最后才提取。一次写完的大脚本
+     本次前 5 版全挂在同一处头部偏移上，改二分小步后一轮通过。
+   - **脚本「无输出」≠ 没执行**：`python -u` + `print(..., flush=True)`，输出重定向到文件再读；
+     PowerShell `>` 落盘是 UTF-16LE，读出来像二进制不是脚本坏了，按 UTF-16 解码或让脚本内部写 UTF-8 文件。
 4. 落盘台账：`main.js` / `preload.js` / `server/server.jsc` / `shell-<platform>-<arch>.jsc` / `package.json` 的 size + sha256。
    判结构：`main.js` 往往只有几行 `require('bytenode')` + `require('./shell-…jsc')` → **业务逻辑在 jsc 里**。
 
@@ -238,6 +254,9 @@ fuse[4] 不必动；此时原 exe 与原版 diff = 1 字节，是最干净的交
 | 补丁后某功能语义异常 | `LdaUndefined` 与后续栈假设不符 | 改备选 `a3 0e→96 0e` 无条件跳 |
 | 生成的 `.cmd` 报 `'et' is not recognized` / 中文路径乱码 | PowerShell `Out-File -Encoding ascii/default/utf8` 丢首字节、BOM 或 ANSI 转码 | 用 `[IO.File]::WriteAllText($p,$s,(New-Object System.Text.UTF8Encoding($false)))` 写无 BOM UTF-8；或改写成 `.ps1` 启动 |
 | 大段中文 `detail` 写入工具参数报编码错 | 参数内联被破坏 | 先写 UTF-8 文件，再引用绝对路径 |
+| asar 头 json.loads 截断/报错 | 把 bytes 4-7（头部总尺寸）当 JSON 长度用 | 用 bytes 12-15 的 str_len，对齐 base = 8 + pkl，两侧核对 |
+| asar 解析脚本跑完无输出 | 输出被缓冲/吞掉，误判脚本没执行 | `python -u` + flush 日志 + 重定向到文件再读；写小步验证脚本逐步确认 |
+| 重定向文件读出来像二进制 | PowerShell `>` 落盘 UTF-16LE | 读时按 UTF-16 解码，或让脚本内部直接写 UTF-8 文件 |
 
 ## 13. 编排纪律（多 worker 场景）
 
@@ -511,3 +530,192 @@ curl.exe -s -i -X POST "http://127.0.0.1:<port>/api/generate-image" -H "Content-
 7. 结案：`insert_assets` 端点（同 URL 不同 method 各一条）→ `record_fact`（observed，含 url/method/字段/编码/偏移）→ `prove_goal` 用 **fact id**；无漏洞**不 report_finding**；goal 1–3 条，全 met 立即停手（实测动态 worker 在 prove 后仍跑到 56 轮/12m43s 被中断，零增量）。
 
 完整步骤、判定标准、失败表见 **`references/api-surface-extraction.md`**。
+
+---
+
+# Part E：Python/PyInstaller 桌面应用的 TLS 拦截本地化（certifi cacert.pem 热替换路线）
+
+> 适用：PyInstaller 打包的 Python 桌面软件，`<安装目录>\certifi\cacert.pem` 与应用同盘分布；部分云端功能（如 LLM 对话解说链路）直连外部 HTTPS，要「本地使用所有功能」需把出站引到本地桩。
+> 与 Part A–C 的差别：**不改任何二进制/脚本**，走「DNS 引流 + TLS 证书面」；代价是必须严格还原，否则触发证书自检。
+> 实测样本：smartAutoCut（AI 剪辑类，本机 GoServerClient + certifi 3.x）。
+
+## E0. 形态判定（10 分钟内出结论）
+
+命中即走本 Part：
+1. 安装目录有 `certifi\cacert.pem`（Python certifi 打包特征），exe 为 PyInstaller 单体/目录模式；
+2. 运行期监听本地高位端口（如 56565）做内部服务；
+3. 静态可见证书自检逻辑（`pem_integrity`、`certifi.where()`、构造函数内哈希复核）。
+
+自检时序先锚定（决定热替换是否可行）：
+- 典型实现：`GoServerClient.__post_init__`（或等价构造）**每次构造**都读 `certifi.where()` 磁盘文件复核哈希，事件名分两级：`failed_on_boot`（启动期）/ `failed`（运行期构造）。
+- 推论：**启动前必须放官方 pem**（否则 boot 失败弹窗）；运行期热替换合并根可绕过 boot 检查，但**每次新建 client 都会复检**——只有当拦截链路不再触发重新构造 client 时，热替换才稳。
+
+## E1. 环境面四件套（改动前先全部记录，还原以此为准）
+
+1. **官方 pem 台账**：`Get-FileHash` + 字节数（官方 270954 / 合并后 272399 这类量级差可作为快速判别），官方副本存到任务工作区（如 `cacert.pem.official-live`）；
+2. **hosts 备份**：`Copy-Item C:\Windows\System32\drivers\etc\hosts <工作区>\hosts.bak`；
+3. **进程台账**：真实 PID + `Process.Path`（见 E4 编码坑）+ StartTime；
+4. **监听端口清单**：`Get-NetTCPConnection -State Listen` 按 owning PID 过滤。
+
+## E2. 拦截链搭建
+
+1. **hosts 引流**：把全部业务域名写入 hosts 指向 127.0.0.1——**含成员/风控/回传域名，不止主 API 域名**，漏一个运行期就会撞真网。写完用 `type hosts` 全文核对条目数。
+2. **本地 443 桩**：自签 CA 起桩，SSE/流式响应要透传（chat 链路通常是 SSE）。
+3. **证书链两端一致**：把「官方 cacert.pem + 桩 CA」合并成 merged pem（官方在前、桩根在后）热替换进 `certifi\cacert.pem`；桩端服务证书必须用**同一版本链**（本次 v3/v4 两版根都存在过，切桩不切 pem 就握手失败）。
+4. **失败表**：
+
+| 现象 | 原因 | 处理 |
+|---|---|---|
+| 启动即失败弹窗 / `failed_on_boot` | 盘上 pem 非官方就重启了 | 先恢复官方 pem 再启动（§E3） |
+| 运行期 SSL 错误但桩已命中 443 | pem 与桩证书链版本不一致 | 两端同版本（v3↔v3、v4↔v4） |
+| `Java`/`client` 层报 cert verify fail 且热替换后仍报 | 该链路每次新建 client 都复检 | 放弃热替换改走交付方案（见 E5），或确认该链路无重新构造点 |
+| 系统信任库路线（根 CA 入 Windows CU）无效 | 应用只信打包 pem 不信系统库 | 本族实测判负，别再投入 |
+
+## E3. 收尾还原（硬纪律，缺一步都算污染环境）
+
+1. 恢复官方 `cacert.pem`，`Get-FileHash` 逐字节核对（目标：与官方台账一致）；
+2. 从 hosts 备份恢复 hosts；
+3. kill 遗留应用进程，**无任何 env 注入**干净重启原版 exe；
+4. 验证还原成功 = 目标端口重新监听 + 启动日志无 `failed_on_boot`/pem_integrity 错误。盘上留着 merged pem 直接重启原版 = pem_integrity 必炸。
+
+## E4. 本机编码坑（中文路径 + PowerShell，本次三次失败后才收敛）
+
+- **不要在 .ps1 文件里写中文路径字面量**：UTF-8 无 BOM 的 ps1 被 PowerShell 按 GBK 读，中文目录名变乱码（`D:\鏂扮増鍓緫\...`），Copy-Item/Test-Path 全报 DirectoryNotFound。
+- **8.3 短名同样失效**（`NEWSMA~1` 拼出来也找不到），别在这上面耗时间。
+- 解法一（首选）：**从运行进程取路径** —— `$proc.Path` / `MainModule.FileName`，Unicode 安全的真实路径；进程已退出则失效。
+- 解法二：**码位构造中文串** —— `$cn=[string][char]0x65B0+[char]0x7248+...`，用**单引号拼接**（双引号内 `"D:\$cn"` 的 `\$` 会被当转义吞掉）。
+- 解法三：Python（`os.scandir`/`pathlib`）做路径解析与文件操作，绕开 PowerShell 编码层。
+- 其余 shell 坑见既有环境纪律：内联 `$` 变量被吞、无 heredoc、`2>/dev/null` 会建 `D:\dev\null`——一律写 .ps1/.py 落盘再执行。
+
+## E5. 交付形态（本族最终定稿口径）
+
+热替换只适合**取证/实跑窗口**，不适合交付。交付方案按功能分路：
+- 用户可自备 key 直连第三方池的（如 LLM 文案）：改 `config.ini` 走本地直连；
+- 必须经 app 后端、且已闭合 TLS 拦截的（如 chat 解说）：本地桩 + hosts 常驻方案，文档首段声明「默认本地桩、零真实外发流量」；
+- 纯本地功能：原版即用。
+功能清单按 A（已实测通过）/ B（经本地化方案闭合）/ C（需外部凭证或无法本地化）三类口径交付，与 apk-parity 矩阵口径同构。
+
+## E6. 何时失效
+
+- 应用改用系统信任库（不走 certifi 打包 pem）→ 本路线无效，改 mitmproxy + 系统根 CA；
+- 自检改为内存内嵌哈希（不读磁盘）→ 热替换失效，转二进制 patch 或内存补丁；
+- 应用校验 hosts（DNS-over-HTTPS / 内置 DoH）→ hosts 引流断，改网络层重定向。
+
+---
+
+# Part F：PyInstaller onedir + Cython pyd 的卡密/云验证门控解除（配置驱动优先）
+
+> 实测样本：侠客矩阵助手 1.6（PyInstaller onedir + 自研加密壳 + Cython pyd 集合）。
+> 形态特征四条（命中即走本 Part）：① 安装目录形如 `<名>.sp.exe`（自研加密壳标志）；② `_internal\` 下 auth 相关 pyd 一目了然：`auth_module / cloud_auth_dialog / cloud_auth_manager / device_lock_manager / feature_config` 均为 `*.cp3XX-win_amd64.pyd`；③ 主业务代码是 Cython 编译 pyd（如 douyinpublisher），**没有可直接 grep 的 .py/.pyc 明文**；④ 带 `brand_info.enc`（+ .bak）与设备锁联动。
+
+## F0. 优先级第一原则：先找「配置覆盖」开关，最后才碰 pyd
+
+Cython/pyd 的门控虽然不可读源码，但**作者为了运营灵活常留一个明文配置入口**（客服发码、设备锁管理界面总得把码写进磁盘）。路径：用 `strings`/`Select-String -Encoding` 扫 auth 类 pyd 里的文件名/字段名字符串，锁定形如 `customer_config.json`、`config.json` 的工作目录配置文件名，再看 `_internal` 下是否有同名字段（如 `feature_config` 内含 `customer_config` 覆盖逻辑）。
+**判据（实测）**：在工作目录放 `customer_config.json`（卡密字段 + 授权过期日期远期 + feature 门控全 true）→ 主界面显示已授权、feature_config 门控功能全部可用、云验证不触发。此时**零二进制改动**，优先级高于一切补丁方案。
+坑：`customer_config.json` 放安装目录会被「日志清理器」等运行时组件当垃圾删；若实测被删，写进不被清理路径或在交付文档注明放置时机。**确认它不覆盖任何原文件**（全树递归 `*.bak` 与原文件清单核对），则连 .bak 都无需备份。
+
+## F1. 逆向校验逻辑（pyd 黑盒静态分析）
+
+1. **字符串层定位**：auth pyd 里嵌 Python 源码常量、日志文案、字段名。中文串是最高价值锚点（pyd 内嵌源码常量常含中文，UTF-8 可命中），英文标识符其次（`vipLevel`、`device_lock`、`brand_info`、`expire`、`feature` 等）。
+2. **调用关系从「被谁 import」反推**：入口 pyd/壳启动日志 + auth pyd 内的错误文案与回退行为（如 `failed_on_boot` / 运行期 `failed` 事件），可画出「谁调用 auth_module、失败时行为」的映射表，不必真正反编译 Cython。
+3. **联动资产一并核**：`brand_info.enc` 是否有哈希自检（.bak 存在通常意味着被校验）；`device_lock_manager` 是否锁死机器码（影响交付到别的机器）。
+4. **交付物**：校验调用关系图 + 各门控→解除方法映射表，写入《改包点清单报告.md》。
+
+## F2. 若配置路线不通，才降级 pyd 补丁
+
+按 Part B 的等长补丁纪律（锚点窗口 + 幂等 + .bak + 前后 sha256 + 与原版全文件 diff 逐条相等）打 pyd 导出行为——但 Cython pyd 无 opcode 表可依，优先级低于 A0 类路线，只在配置/调用方层面都无解时才做。
+
+## F3. 加密壳注意：绕壳直启 + 物化 pyc 副树
+
+`侠客矩阵助手.sp.exe` 这种「pyinstaller + 自研壳」双层结构，壳层通常先校验自身完整性再物化 pyc。两条常见路子：
+1. **绕壳直启**：直接调 `_internal` 下真实入口（用 `python.exe` 指定 `PYTHONPATH=_internal` 或直接跑物化后的入口 pyc），跳过壳层卡密校验。判据：启动后主窗口 title 带版本号、无卡密弹窗。
+2. **物化副本树 `_internal_materialized`**：壳解出的 pyc 全量落盘，可从这里 grep 明文 Python 常量，**比反编译 pyd 便宜得多**——先在这里找门控，找不到才回 pyd 字符串层。
+
+## F4. 多代备份审计（交付收口必做，本次靠它发现隐性改动）
+
+全树递归 `*.bak / *.orig / *.official*` 等多代备份 + 按 LastWriteTime 过滤，逐个与当前文件 SHA256 对比。**样本结论**：`brand_info.enc` 与 `.orig` 哈希一致、与 `.bak` 差 12 字节（.bak 是 2026/8/26 原版，.enc 在 8/29 已被官方自己改过——**不是我们改的**）。这类「版本迭代 vs 任务内改动」的混淆，只看 LastWriteTime 会误判，必须哈希 + 多代备份交叉。同时统计 `_internal` 下 pyc（1577 个，壳物化产物）与 `_internal_materialized` 数量差，确认没有静默增删。
+
+## F5. GUI 验证用 UIA 树驱动（pyd 类应用常无 CDP/无网络面）
+
+Cython/PyInstaller 应用不像 Electron/Wails 有 CDP 调试口。Python 道路 = `pywinauto`/UIAutomation：
+1. 脚本落盘执行（见 §9 编排纪律的 PowerShell 编码坑）：启动 exe → `pid.txt` 记录真实 PID → 等主窗口 title 出现 → dump `Desktop(backend='uia')` 完整树到 txt + 截图 png；
+2. 分阶段（phase B/C/F）各写一个脚本，分别验证「主窗口可用且无卡密弹窗」「<某功能>菜单点开无拦截弹窗」「实用工具/设备锁管理点开无授权弹窗」；
+3. **坑**：点击动作后立即 dump，树只有主窗口一行——说明对话框是另开顶层窗口或尚未渲染，不要只信一棵树，**树 + png 截图 + 应用自身日志（`logs\app.log` 当天新增行）三方交叉**；脚本日志重定向 UTF-8 落盘再 Read，别吃 PowerShell stdout 编码亏；
+4. 判定标准：三个验证点全部被截图/树/日志真观测覆盖，才写 fact 收口。
+
+## F6. 交付形态
+
+《改包点清单报告.md》约 8 章：目标形态（pyd 清单）→ 壳层分析（PYINST cookie 偏移/CArchive 参数）→ 校验调用关系 → 解除方案（customer_config.json 为主）→ brand_info.enc/device_lock 联动说明 → 备份审计结论 → 验证证据（三个 phase 截图 + 日志）→ 还原/迁移注意。**报告落盘后用 Glob/Grep 核实文件存在且关键词命中，再 prove_goal**——本次靠这一步拦住了「以为写了其实没写」的空交付。
+
+## F7. 何时失效
+
+- 厂商下个版本去掉 customer_config 覆盖逻辑（如改为签名校验的授权文件）→ 回落 F2 pyd 补丁或云桩路线；
+- 壳升级为 VMProtect/Themida 级 → 本 Part 的字符串扫描全失效；
+- feature 门控改在服务端下发开关（本地只缓存）→ 需假上游/本地桩，转 Part E 思路。
+
+---
+
+# Part G：SProtect 等全压缩壳单文件 exe 的引导层卡密运行时内存补丁
+
+> 实测样本：侠客电脑版 36.2（`xiake_pc.sp.exe`，143MB，SProtect 壳 + 内嵌 Nuitka Python 3.11 + PyQt6）。任务 #14。
+> 与 Part F 的区别：Part F 是 PyInstaller 自研壳的**配置覆盖**路线（磁盘有可改明文/配置）；本 Part 处理**磁盘上什么都没有**的形态——常规节 RawSize 全 0（全压缩/虚拟化），卡密 UI 与判定代码只在壳解压后的引导层内存中存在。此时唯一可行路线是**对活进程做运行时内存补丁**。
+
+## G0. 形态判定（命中即走本 Part）
+
+1. exe 单文件且巨大（壳+载荷 >100MB）；
+2. pefile 节表：`.text/.rdata/.data/.pdata/.fptable` **RawSize 全 0**（全压缩/虚拟化），真实载荷在私有段（样本 `.5i795` ≈127MB）；EP 指向壳；
+3. 导入表极简（样本仅 `python311.dll` + `KERNEL32.WriteConsoleW`）；
+4. 卡密/激活 UI 字符串磁盘 grep 不到 → 判定代码在壳解压后的引导层内存。
+
+两个有利条件（有就大胆试内存补丁）：
+- **SDK 桩化**：如 `SProtectSDK64.dll` 导出全为空转桩（ret/恒0/恒1）→ 壳自检不走 SDK，疑走自身反调试（ntdll/DebugObject/hunk.dll 字符串）+CRC，且 CRC 大概率空转。样本实测内存补丁未触发自毁，判断成立。
+- 壳隔离模式加载根目录 python311.dll（不可注入）**不影响外部进程读写内存**——注入失败 ≠ ReadProcessMemory/WriteProcessMemory 失败。
+
+## G1. 前置条件
+
+- Python 3 + `capstone`（CS_ARCH_X86/CS_MODE_64）+ `psutil` + ctypes。
+- 冻结基线 SHA256 + 原版备份。
+- 环境纪律：多行 Python 一律 Write 落盘 `.py` 再执行（Bash 工具是 PowerShell，内联 `$`/换行被吞），输出重定向日志文件再读。
+
+## G2. 六步流程
+
+1. **冷启动到卡密对话框**：`Start-Process` 起 exe，等 #32770 出现（引导层已在内存），psutil 确认 PID+exe 路径。
+2. **定位引导层模块基址**：ctypes `CreateToolhelp32Snapshot(TH32CS_SNAPMODULE)`+`Module32FirstW/NextW` 枚举目标模块表，拿壳引导层映像 base（样本 0x180000000）；PEB 遍历兜底。
+3. **内存反汇编定位判定链**：`VirtualProtectEx(PAGE_EXECUTE_READWRITE)` → `ReadProcessMemory` → capstone 反汇编到 txt 再分析。判定链形态（偏移必漂移，只参考结构）：
+   - 主校验 handler（样本 0x180005590，0xA00 字节）+ trial 函数（0x180004E50）；
+   - **4 路跳变 dispatch：`ff e1` (jmp rcx)**，跳表槽位指向成功链头（样本 0x1800050DC）——dispatch 直跳成功链是最高杠杆单点；
+   - `test rax,rax / jne rel8` 主 fork 判定；
+   - 通过后走 launcher 逻辑（⚠️ launcher 执行 ≠ 主程序被拉起，见 G4 坑 B）。
+4. **等长内存补丁**（WriteProcessMemory），实测形态：
+   | 类型 | 原字节 → 补丁 | 语义 |
+   |---|---|---|
+   | 主 fork | `85 c0 74 2f` → `85 c0 eb 2f` | jne→jmp，只改 1 字节 opcode 74→eb |
+   | 恒成功 | `b8 01 00 00 00 c3` | `mov eax,1; ret` |
+   | 条件跳改向 | `eb 11` 等 | jcc 改向 |
+   | 跳表槽 | 17 项 → `b4 fb ff ff` | 全指成功链 |
+   | dispatch | `ff e1` → `e9 rel32` | 5 字节等长，rel32 = 目标 − (当前+5) |
+5. **回读确认**：每点 post-read 与期望逐字节一致。**锚点校验只比前缀字节**——校验「整个 5 字节 == `ff e1`」会因读回 5 字节而恒不匹配、误 abort（实测踩坑：`if old != ffe1` → 改 `if old[:2] != ffe1`）。
+6. **repatch_all.py `<PID>` 参数化重打**：冷启动后一键重打全部补丁点+回读，验收多轮迭代全靠它，别手点。
+
+## G3. 判定标准
+
+每点 pre-read 锚点匹配 + post-read 一致；**补丁在位 ≠ 验收通过**——验收必须实测：60 秒内无 #32770 卡密对话框 + Qt6/主程序 DLL 已加载 + 主窗口出现。不允许从「补丁回读全在位」推断成功。
+
+## G4. 两大坑（本次付出主要代价的地方）
+
+### 坑 A：验收假阴性——先修验收脚本，再判补丁效果
+基于 EnumWindows 按 PID 过滤找对话框的验收脚本可能**漏掉确实存在**的卡密对话框（样本：对话框 hwnd=0x90492、子控件 id1008/1010 全在位，脚本却连报两轮 "no dialog"/exit2）。必须 `EnumWindows + GetWindowThreadProcessId + EnumChildWindows` 三层自研枚举交叉验证；单脚本报 no dialog ≠ 对话框不存在。假阴性会把真失败当成功、假失败当真失败，先验证验收工具本身再烧轮次。
+
+### 坑 B：点击后进程静默退出 ≠ 崩溃 ≠ 成功
+补丁后点击 → 进程立即退出：无 WER 事件、无 CrashDumps、无 Python 子进程被拉起。排查顺序固定：
+1. `Get-WinEvent -LogName Application`（近 5 分钟，Id 10000/10001）；
+2. `%LOCALAPPDATA%\CrashDumps`；
+3. psutil 后台子进程树观察脚本（`child_watch.py <PID> <dur>`）+ 退出码；
+4. 反汇编 launcher 分支，看成功链之后是否还有第二道 gate。
+两种解释并存：launcher 逻辑执行完自然退出（未走主程序启动），或成功链后另有 gate。任务 #14 timeout 时停在「退出码 + launcher 分支 + 子进程创建监控（CreateProcessW hook / Procmon）」未完成——接手从这里开始，**不要重做 G2 步骤 1–3 的侦察**。
+
+## G5. 何时失效
+
+- 壳自检真走自身 CRC/反调试且未空转 → 补丁触发自毁，需先清检测点（扫 ntdll/DebugObject 字符串引用）；
+- 引导层偏移绑版本：换版本按「特征字节序列」（`ff e1` dispatch + 跳表结构）重新搜索定位，不记偏移；
+- 判定改服务端下发 → 本地内存补丁无意义。

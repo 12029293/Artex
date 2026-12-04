@@ -1,0 +1,11 @@
+{
+  "platform": "dingtalk",
+  "base_token": "钉钉 AI 表格的 baseId（URL /nodes/ 后面那串）",
+  "table_id": "数据表 tableId（URL 参数 sheetId=）",
+  "field_account": "微信名",
+  "field_remark": "备注",
+  "field_qrcode": "二维码",
+  "field_douyin": "抖音账号ID",
+  "field_revenue": "收益（元）",
+  "field_episode": "剧名"
+}

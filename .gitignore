@@ -58,3 +58,52 @@ Thumbs.db
 /bench/
 /Dockerfile.bench
 /Dockerfile.bench.v2
+
+# 本机便携工具链与构建缓存（数百 MB，重新按 DEPLOY.md §9 下载即可，不入库）
+/.toolchain/
+/.gopath/
+/.gocache/
+
+# 本机 PostgreSQL 免安装二进制与数据目录（1.7GB，含私有数据，绝不提交）
+/pg/
+
+# 本机 Windows 交付产物（预编译二进制 / 图标 / 快捷方式 / 启动脚本）
+/artex.exe
+/artex-check.exe
+/artex-launcher.exe
+/launcher/rsrc.bin
+/*.ico
+/*.ico.bak-*
+/*.png
+/*.lnk
+/*.lnk.bak-*
+/*.bak-*
+/ARTEX.lnk
+
+# 运行时与调试遗留（日志 / 抓包记录 / 截图 / 一次性临时目录）
+/runlogs/
+/console_oauth_click.log
+/netreqs.txt
+/login-req-headers.txt
+/chat_*.png
+/gosu_turnstile.png
+/feishu_doc_text.txt
+/i1948/
+/i2043/
+
+# 第三方 Node 运行时与 MCP 依赖（100MB+，按 DEPLOY.md §9.8 重装）
+/tools/node/
+/tools/mcp/node_modules/
+/tools/mcp/*.log
+
+# 剧里剧外工具的运行期私有数据（真实收益订单 / 会话凭据 / 二维码缓存 / 钉钉 token / 本机配置）
+/tools/jljw-app/config.json
+/tools/jljw-app/data/
+/tools/jljw-app/qrcodes/
+/tools/jljw-app/logs/
+/tools/jljw-app/qr_*.png
+/tools/jljw-app/session.json
+/tools/jljw-app/catalog.json
+/tools/jljw-app/watchdog.lock
+/tools/jljw-app/dingtalk_automation/_run_*
+/tools/jljw-app/dingtalk_automation/_token_cache.txt

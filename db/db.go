@@ -211,6 +211,11 @@ var builtinAgents = []builtinAgent{
 	{"auto", "Auto", "assistant", "平台操作助手：用工具管理任务(建/看/暂停/给提示)与资产，并可创建/修改 skill、自定义工具、MCP。", nil, false, nil},
 	// 渗透测试:内置「独立渗透」agent。经对话页驱动,一人从侦察到收尾走完整条渗透链,自己规划自己执行自己验证。默认开启交互式 shell。
 	{"pentest", "渗透测试", "assistant", "独立渗透 agent：一人从侦察→找攻击面→深入利用→验证→收尾走完整条链，自己规划、自己执行、自己对抗式验证。", nil, true, intp(0)},
+	// 软件工程:内置「写代码」agent。经对话页驱动,先对齐需求并等用户确认才动代码,一个会话只做一件事,不擅自发挥。
+	// 默认开启交互式 shell、不限时长(写代码常要跑构建/测试,20 分钟上限会误斩)。
+	{"swdev", "软件工程", "assistant", "需求驱动写代码的工程 agent：先对齐全部需求与盲点、等确认才动代码，一个会话只做一件事，不擅自加戏改需求。", nil, true, intp(0)},
+	// 产品设计:内置「设计」agent。只出方案/线框图/PRD,不写代码;用勾选清单和选择题把"模糊框架"问清楚,冲突摆到桌上。
+	{"pdesign", "产品设计", "assistant", "产品设计 agent：用勾选清单、三方案线框图、冲突取舍表，把模糊想法收敛成一页 PRD；不写代码、不炫术语。", nil, false, nil},
 }
 
 // seedBuiltins inserts the fixed built-in agents and their variable catalog (idempotent).

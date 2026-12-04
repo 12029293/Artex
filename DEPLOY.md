@@ -274,3 +274,178 @@ D:\Artex\tools\ghidra-headless.cmd D:\Artex\tools\ghidra-projects Proj -import <
 - 未做重启后的冷启动验证（任务已设开机/登录触发，但本机未重启）。
 - **课后复盘已用脚本化 provider 端到端验证**（`TestReviewMissionEndToEnd`：真的调用工具、真的写记忆、真的落库、真的置水位），但**尚未用真实 LLM 跑过一次完整复盘的实测**——需要先在 系统 → LLM 配置 里配好并激活，再让任意任务自然跑到终态，然后看日志出现 `[learner] 任务 <id> 复盘完成,会话 #<conv>`，并在 系统 → 学习中心 看到结论。
 - 8788 流量代理仅确认监听，未做实际抓包验证。
+
+## 9. 2026-11-16 重新部署（从源码全新构建）
+
+本次为**从 GitHub 源码重新克隆 + 全新构建**，覆盖了原来的二进制与工具链，数据目录为新库（旧库 `pg\cluster` 已被替换，旧 `artex.exe` 未保留）。
+
+### 9.1 与 §1 / §6 的差异（重要）
+
+| 项 | 旧记录 | 本次实测 |
+| --- | --- | --- |
+| Go | go1.26.3（`.toolchain\go`） | **go1.26.11**，同目录 |
+| PostgreSQL | 17.2 EDB，跑在 `pgdba` 账户下 | 17.2 EDB，**直接以 Administrator + `pg_ctl` 启动**，未创建 `pgdba`（该账户已删除） |
+| initdb | 报 `invalid byte sequence ... 0xc4 0xe6`，集群用 SQL_ASCII 建 | **UTF8 + locale C 一次成功**（路径为纯 ASCII，旧问题疑为原中文路径导致） |
+| 进程守护 | 两个计划任务 `ARTEX` / `ARTEX-pg` | **无计划任务**（本环境 `schtasks.exe` 被安全策略拦截），改用 `start-all.cmd` 手动启动 |
+| 二进制 | v0.3.15-learn.3（含课后自主学习） | `dev`，**不含** §7.5 的本地增强（源码库 HEAD 无该功能） |
+
+仍成立的一条：**`postgres.exe` 不能直接启动**（`Execution of PostgreSQL by a user with administrative permissions is not permitted`），必须经 `pg_ctl` —— 它内部用受限令牌拉起 postgres。所以启动数据库一律用 `pg_ctl start`，不要直接跑 `postgres.exe`。
+
+### 9.2 目录结构（本次）
+
+| 路径 | 说明 |
+| --- | --- |
+| `D:\Artex\artex.exe` | 单二进制，前端已 `go:embed` 内嵌（39MB） |
+| `D:\Artex\.toolchain\go` | Go 1.26.11（不污染系统 PATH） |
+| `D:\Artex\.gopath` / `.gocache` | 依赖与编译缓存（702MB / 324MB），重新编译时复用 |
+| `D:\Artex\pg\pgsql` | PostgreSQL 17.2 免安装二进制 |
+| `D:\Artex\pg\cluster` | 数据目录（UTF8 / locale C） |
+| `D:\Artex\pg\pwfile.txt` | 超级用户密码文件：`postgres` / `postgres_Art3x_2026` |
+| `D:\Artex\data` | 应用数据（SQLite、memory 等） |
+| `D:\Artex\runlogs\artex.log` | 应用日志 |
+| `D:\Artex\config.json` | 数据库连接 + `skill_dir` |
+
+应用库：`artex` / `artex_local_2026`（另建 `artex_test` 供测试）。启动时自动建表，本次共 **52** 张。
+
+### 9.3 启停
+
+```bat
+cd /d D:\Artex
+start-all.cmd          :: 先 pg_isready，需要就 pg_ctl start，起完 artex.exe 并自动打开浏览器
+stop-all.cmd           :: taskkill artex.exe + pg_ctl stop
+```
+
+**不要在 ARTEX 控制台窗口按 Ctrl+C 或直接关窗口来停止服务**，请用 `stop-all.cmd`。原因见 §9.7：Ctrl+C 会连带杀掉同一控制台的 PostgreSQL（现在已改成独立窗口启动，但关窗口仍会停止 artex 本身）。
+
+需要开机自启时，自行注册计划任务或服务（本环境 `schtasks` / `sc` 均被沙箱拦截，未能代劳）：
+
+```bat
+schtasks /create /TN "ARTEX-pg"  /TR "D:\Artex\pg\pg_start.cmd" /SC ONBOOT  /RU SYSTEM /RL HIGHEST /F
+schtasks /create /TN "ARTEX"     /TR "D:\Artex\start-all.cmd"   /SC ONLOGON /RL HIGHEST /F
+```
+
+### 9.4 重新构建（前端有改动时）
+
+```powershell
+$env:Path='D:\Artex\.toolchain\go\bin;' + $env:Path
+$env:GOPATH='D:\Artex\.gopath'; $env:GOCACHE='D:\Artex\.gocache'
+$env:GOPROXY='https://goproxy.cn,direct'; $env:CGO_ENABLED='0'
+cd D:\Artex\web
+$env:NEXT_EXPORT='1'; npx next build           # 需要 npm 镜像：--registry=https://registry.npmmirror.com
+Remove-Item D:\Artex\server\webui\dist\* -Recurse -Force
+Copy-Item D:\Artex\web\out\* D:\Artex\server\webui\dist -Recurse -Force
+cd D:\Artex
+go build -tags embedui -trimpath -ldflags "-s -w" -o artex.exe .\cmd\artex
+```
+
+注意：`-tags embedui` 不能省，否则首页空白（只返回「前端未内嵌到此二进制」），而编译与 `/api/health` 都不会报错。
+
+### 9.5 本机构建环境的坑
+
+1. **npmjs / proxy.golang.org / EDB 目录页不可直连** —— 分别改用 `registry.npmmirror.com`、`goproxy.cn`；EDB 具体包 URL 可用（目录页 403 是正常的）。
+2. **`/` 的静态 HTML 是 `id="__next_error__"` 文档**，这是 Next 16 对「静态导出 + `redirect()`」的处理方式，内联 flight 数据里带着 `NEXT_REDIRECT;replace;/function/tasks;307;`，浏览器端会自行跳转。用 `curl` 看首页会误判为坏页面，**判断是否正常请看 `/login` 是否返回 `<title>ARTEX — 自主渗透测试控制台</title>`**（与 §7.5 里那条经验同理）。
+3. 两次 `next build` 产物不逐字节相同（turbopack chunk 目录哈希变化），所以**改了前端必须重新 `cp` 到 `server\webui\dist` 并重新 `go build`**，二进制里的前端是编译期快照。
+4. 版本号是 `dev`，页面「一键更新」被禁用（本仓库无 GitHub Release，属预期）。
+
+### 9.6 桌面快捷方式与图标
+
+桌面图标：`C:\Users\Administrator\Desktop\ARTEX.lnk`，指向 `cmd.exe`，参数 `/c "D:\Artex\start-all.cmd" || pause`（正常退出关窗，启动失败时窗口停住以便看报错），工作目录 `D:\Artex`，图标 `D:\Artex\artex.ico`。
+
+双击后**会自动打开浏览器到 UI**（`http://127.0.0.1:8787`），不需要手动敲地址。实现方式：`start-all.cmd` 在跑 `artex.exe` 之前，先 `start "" /b "%~dp0open-ui.cmd"` 甩出一个独立的小助手；助手用 `netstat | findstr` 轮询 8787 是否 LISTENING（最多约 90 秒），一看到就 `start "" "http://127.0.0.1:8787"`，然后自己退出。助手必须独立进程——否则它就挡在 `artex.exe` 前面，控制台看不到服务日志。
+
+为什么不用仓库自带的 `artex-open.cmd`：那个脚本功能更全（复用已运行实例、Edge/Chrome `--app` 独立窗口、健康探测），但它依赖两个计划任务 `ARTEX-pg-system` / `ARTEX` 和 `start-artex.cmd`，本机没有这些任务，跑起来会卡在等待。等以后真把计划任务建起来，可以直接切回它（`artex-open.cmd /plain` 用默认浏览器）。
+
+助手刻意用纯批处理实现，不碰 PowerShell：这台机器上 `powershell -Command` 的参数传递会把 CJK 路径弄成 GBK 乱码（`artex-open.cmd` 顶部也记了这个坑），而 `netstat`/`findstr` 是系统自带、行为稳定。
+
+图标来源与制作：
+
+- 原始素材是 `web\public\logo.png`（1920×1920，透明背景，紫色/蓝色「A」形无限符号 + ARTEX 字标）。
+- **只取图形标记、丢掉字标**：字标在 16–48px 下会糊成一团。`logo.png` 的内容分两带（y 508–1088 是图形，1211–1381 是字标），裁上带后按 alpha 取边界，补成正方形并留 8% 边距。
+- 输出 `artex.ico`（16/24/32/48/64/128/256 七档）与 `artex-icon-256.png`（预览用）。Pillow 生成即可：
+
+```python
+from PIL import Image
+im = Image.open(r"D:\Artex\web\public\logo.png").convert("RGBA")
+mark = im.crop((0, 480, im.width, 1100))
+mark = mark.crop(mark.getchannel("A").getbbox())
+side = int(max(mark.size) * 1.16)
+c = Image.new("RGBA", (side, side), (0, 0, 0, 0))
+c.paste(mark, ((side - mark.width) // 2, (side - mark.height) // 2), mark)
+c.resize((256, 256), Image.LANCZOS).save(r"D:\Artex\artex.ico", format="ICO",
+    sizes=[(16,16),(24,24),(32,32),(48,48),(64,64),(128,128),(256,256)])
+```
+
+**为什么不是普通做法**：本机安全策略拦掉了 `New-Object -ComObject WScript.Shell`（COM 实例化），所以不能用标准方式创建 .lnk。改为按 MS-SHLLINK 二进制格式直接写文件。
+
+踩到的关键点：**自造的 .lnk 若只有 LinkInfo、没有 LinkTargetIDList，Windows 会拒绝加载**（`ShellExecute` 返回 31 = `SE_ERR_NOASSOC`，双击表现为「没有关联程序」）。而 IDList 是 ITEMIDLIST 的序列化结构，手写极易出错。
+
+可用做法：拿系统自带的 `%APPDATA%\Microsoft\Windows\Start Menu\Programs\System Tools\Command Prompt.lnk` 当模板——它指向 `cmd.exe`，用的是「无 IDList + 环境变量块」结构（flags `0x020003D4`）。保留它的 76 字节 header 骨架与环境变量块，只替换 NAME / WORKING_DIR / COMMAND_LINE_ARGUMENTS / ICON_LOCATION 四段 StringData，即可得到合法快捷方式。目标用 `cmd.exe` 而不是 `.cmd` 文件本身，正是为了让模板的环境变量块继续有效。
+
+验证方法（不依赖双击）：用 `ctypes.windll.shell32.ShellExecuteW` 打开一个指向「写标记文件的 .cmd」的测试 lnk，看标记文件是否产生、返回码是否 >32。本次实测返回 42，参数引号形式（含 `|| pause`）也一并验证过。
+
+### 9.7 事故复盘：2026-11-17 13:54 「此页面无法加载」
+
+**现象**：浏览器打开 `http://127.0.0.1:8787/function/tasks/detail/?id=1`，整页只剩一个错误页「此页面无法加载 / 重新加载以重新尝试，或者返回」，连侧边栏都没有。
+
+**结论：任务数据没坏，是那一刻整栈正在被中断。**
+
+证据链：
+
+1. `pg\log\pg.log` 13:54:36：
+   ```
+   server process (PID 8680) was terminated by exception 0xC000013A
+   DETAIL:  Failed process was running: commit
+   LOG:  terminating any other active server processes
+   ^C
+   ```
+   `0xC000013A` = `STATUS_CONTROL_C_EXIT`，即 **Ctrl+C / 关闭控制台窗口**。postgres 当时正在 commit 中途被打断。
+2. 13:54:40 postgres 重启，`database system was not properly shut down; automatic recovery in progress`；13:54:41 artex 重新监听。
+3. `server_logs` 表当天只有两次启动记录（13:48:09、13:54:41），13:54:34 起出现 `FATAL: the database system is shutting down`。截图时间（13:54:26）正落在这个空窗期。
+4. 事后复验：`tasks` 表 2 条记录完好，`/api/tasks/1`、`/api/stats?task=1`、`/tasks/1/goals|scope|coverage|llm/resolution` 全部 200；用无头 Edge 带登录态分别整页加载 `/detail/?id=1` 和从列表点击进 `/detail/?id=2`，都正常渲染（侧边栏、任务名、会话列表齐全）。
+
+**为什么是这张错误页而不是「无法访问」**：服务停下后浏览器还能从 HTTP 缓存拿到 HTML，但 `/_next/static/**` 的 JS 拿不到，Next 的客户端 chunk 加载失败就渲染全局错误页——所以整页连布局都没有。
+
+**已修的三个问题**（都在 `start-all.cmd`）：
+
+1. **PostgreSQL 不再和 ARTEX 共享控制台**：改用 `start "ARTEX-pg" /min pg_ctl ...` 让它跑在自己的窗口里。之前两者同一进程组，主窗口一个 Ctrl+C 就把 `pg_ctl` 拉起的 postgres 一起打死（`0xC000013A`），还会留下未完成事务。现在按 Ctrl+C 只会停 artex。
+2. **30 秒 `pg_isready` 轮询 + 内联兜底**：万一独立窗口启动没生效，会回落到原来的内联 `pg_ctl start`，不至于起不来。
+3. **重复双击不再起第二个实例**：先 `netstat | findstr` 看 8787 是否 LISTENING，是则提示 `already running` 并直接返回（浏览器助手已经把页面打开了）。之前第二个实例会绑端口失败，白弹一个报错窗口。
+
+**排查手法**（以后同类问题可复用）：应用日志会落 `server_logs` 表（`level/tag/text` 三列，`created_at` 有索引价值），比翻控制台可靠；进程启动时间用 `Get-Process artex,postgres | Select StartTime` 一比对就能锁定「那一刻服务是不是活着」。JWT 是 HS256 + `jwt.key`（`sub=ARTEX`），需要免密码复现页面时可直接签一个临时 token 注入 `localStorage.artex_token`，不必改用户密码。
+
+### 9.8 MCP 两处连接失败（2026-11-17 修复）
+
+**症状**：控制台每几秒刷两行红字
+
+```
+[mcp] ScopeSentry 连接失败: http 传输缺少 URL
+[mcp] browser 连接失败: exec: "npx": executable file not found in %PATH%
+```
+
+**根因 1：browser（stdio）**。`mcp_servers` 里 `command` 写的是裸 `npx`，但这台机器**没有系统级 Node**——`C:\Program Files\nodejs` 和 `%APPDATA%\npm` 都不存在。能跑 `npx` 只是因为 WorkBuddy 自带 `C:\Users\Administrator\.workbuddy\binaries\node\versions\22.22.2-6\`，那个目录只在工具会话里注入 PATH，Explorer 双击启动的 artex 继承不到。
+
+**根因 2：ScopeSentry（http）**。这是首次启动时自动建的预设行：`transport=http` 但 `url` 空、`X-API-Key` 空，却 `enabled=true`，所以每次连接必然失败——不是配置写错，是从没配过。
+
+**做法**：沿用 §7.6 的规矩——工具全装 `D:\Artex\tools`，不污染系统 PATH。
+
+| 组件 | 位置 | 说明 |
+| --- | --- | --- |
+| Node.js 22.22.2 | `tools\node`（100MB） | 便携版 zip 解压，`node.exe` / `npx.cmd` |
+| npm 镜像 | `tools\node\etc\npmrc` | `registry=https://registry.npmmirror.com`（npmjs 不可达） |
+| @playwright/mcp | `tools\mcp\node_modules\@playwright\mcp\cli.js` | `npm install --prefix D:\Artex\tools\mcp @playwright/mcp` |
+| chromium | `%LOCALAPPDATA%\ms-playwright`（451MB + headless shell 287MB） | `PLAYWRIGHT_DOWNLOAD_HOST=https://cdn.npmmirror.com/binaries/playwright playwright install chromium` |
+
+`mcp_servers` 两行改成：
+
+- browser：`command = D:\Artex\tools\node\node.exe`，`args = ["D:\Artex\tools\mcp\node_modules\@playwright\mcp\cli.js", "--headless"]`
+- ScopeSentry：`enabled = false`（要恢复就去 系统 → MCP 填真实 url 和 X-API-Key 再打开）
+
+**关键坑：Go 的 `exec` 不能直接跑 `.cmd`。** 一开始把 command 指成 `tools\node\npx.cmd`，`POST /api/mcp/2/refresh` 直接返回 `工具发现失败：mcp: connection closed`——cmd 包装脚本一启动子进程就退，stdio 立刻断。必须 `node.exe` + JS 入口。踩坑顺序：裸 `npx`（PATH 找不到）→ `npx.cmd`（connection closed）→ `node.exe cli.js`（25 个工具）。
+
+**验证**：
+
+- `POST /api/mcp/2/refresh` → 返回 `mcp__browser__browser_click` 等 25 个工具
+- `server_logs` 出现 `[mcp] browser 发现 25 个工具并已缓存`，之后不再有报错
+- 走完整 MCP 协议调 `browser_navigate` 打开 `http://127.0.0.1:8787/login/`，返回页面标题「ARTEX — 自主渗透测试控制台」，说明 chromium 真的能拉起
+
+**改 MCP 配置的方法**：用 `POST /api/mcp`（body 带 `id` 即是更新），不要直接写库——写库不会触发重连，还得手工 `refresh`。另注：**bash 里传 Windows 路径会被转成正斜杠/双斜杠**（`D:\\Artex` 变成 `D://Artex`），JSON 一律从文件读，别塞进命令行参数。

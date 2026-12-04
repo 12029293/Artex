@@ -27,6 +27,7 @@ description: 在 CLI 环境下做 Android APK 逆向时使用。适用于 APK �
 - 用 Frida 做 Java/native 动态 Hook
 - APK 内含 `.so` 时切到 native 分析
 - **去激活码 / 移除授权门控，并交付可安装、各功能可用的修改版 APK** → 先读本目录 `deactivation-delivery.md`（形态判定 → 最小补丁台账 → 模拟器整包功能矩阵 → 服务端边界 vs 补丁回归 → 交付冻结自检）
+- **把 App 的处理链还原后复刻一个电脑版软件** → 先读本目录 `desktop-replica-delivery.md`（契约字段 → parity 矩阵口径 → 否证链 → 读取归因实验 → 桌面落码 → 成品 exe 冒烟取证 → 交付冻结）
 
 ## 当前机器已验证可用的 CLI 工具
 
